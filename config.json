@@ -3,16 +3,20 @@
   "preferred_rent": 7000,
   "near_miss_rent": 8500,
   "time_limited_min_end": "2027-04-01",
+  "move_in_deadline": "2027-01-01",
+  "skip_student_only": true,
   "include_extended": true,
   "include_wide": true,
-  "wide_sources": ["time_limited", "ledige"],
+  "wide_sources": ["time_limited", "ledige", "kab", "vibo"],
   "extra_postcodes": [],
   "sources": {
     "ledige": true,
     "time_limited": true,
-    "new_builds": true
+    "new_builds": true,
+    "kab": true,
+    "vibo": true
   },
-  "fast_sources": ["time_limited"],
+  "fast_sources": ["time_limited", "kab", "vibo"],
   "office_hours": {"weekdays": [0, 1, 2, 3, 4], "start": "07:30", "end": "17:30"},
   "daily_summary": true,
   "daily_summary_hour": 8,

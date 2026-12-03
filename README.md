@@ -1,15 +1,22 @@
-# DAB-Lejerbo vacant home monitor
+# Vacant home monitor (DAB-Lejerbo, KAB, VIBO)
 
-Watches [dab-lejerbo.dk](https://dab-lejerbo.dk/) and sends a Telegram message when a
-home appears in your area with rent up to 7,500 kr.
+Watches non-profit housing sites in Greater Copenhagen and sends a Telegram message when a
+home appears in your area with rent up to 7,500 kr that you can apply for **for free**
+(by email or a free form: no subscriptions or paid waiting lists).
 
-It watches three public pages, logged out:
+**Deadline mode:** homes you can move into before 1 January 2027 (including "as soon as
+possible") are marked 🚨 and listed first. Change or clear `move_in_deadline` in `config.json`.
 
-| Source | How homes are given out | Checked | Area |
+| Source | How homes are given out | How to apply | Checked |
 |---|---|---|---|
-| Tidsbegrænsede boliger (time-limited) | First come, first served | Every minute in office hours, otherwise every 10 minutes | Greater Copenhagen |
-| Ledige boliger | Not stated by the site | Every 10 minutes | Greater Copenhagen |
-| Her bygger vi nyt | Announcements only | Every 10 minutes | Everywhere |
+| DAB-Lejerbo tidsbegrænsede boliger | First come, first served | Free online form | Every minute in office hours, otherwise every 10 minutes |
+| KAB ledige boliger (time-limited) | Directly, not via the waiting list | Free, by email | Every minute in office hours, otherwise every 10 minutes |
+| VIBO tidsbegrænsede lejemål | First come, first served | Free, by email (mark it with the Bolignummer) | Every minute in office hours, otherwise every 10 minutes |
+| DAB-Lejerbo ledige boliger | Not stated by the site (may need a paid membership; the alert says so) | On the listing | Every 10 minutes |
+| DAB-Lejerbo her bygger vi nyt | Announcements only | - | Every 10 minutes |
+
+Student-only homes (youth housing that requires study papers) are skipped. Sites that
+were checked and left out, and why, are listed in CLAUDE.md under "Sources".
 
 It cannot see personal waiting-list offers; those still arrive by email and in Mit DAB-Lejerbo.
 Those go by seniority, not speed: say yes to every offer you would accept before its deadline.
@@ -62,7 +69,10 @@ run 5-15 minutes late at busy times.
 - `max_rent` — homes above this are ignored (rent before utilities).
 - `preferred_rent` — homes above this are still sent, marked "above 7.000 kr".
 - `near_miss_rent` — homes between `max_rent` and this appear in the daily summary only.
-- `time_limited_min_end` — time-limited homes only: ignore homes whose rental period ends
+- `move_in_deadline` — homes you can move into before this date are marked 🚨 and listed
+  first (`""` turns it off). "As soon as possible" and no stated date count as before.
+- `skip_student_only` — `true` skips homes that require you to be a student.
+- `time_limited_min_end` — time-limited homes (any source): ignore homes whose rental period ends
   before this date (`"2027-04-01"` = must run to April 2027 or later). Set it to `""`
   to turn the filter off. Homes whose end date cannot be read are still sent.
 - `include_extended` — `false` drops the zones adjacent to zones 1-2.

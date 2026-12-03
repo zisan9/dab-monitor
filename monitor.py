@@ -46,12 +46,26 @@ SOURCE_LABELS = {
     "ledige": "Ledige boliger",
     "time_limited": "Time-limited home",
     "new_builds": "New-build project",
+    "kab": "KAB time-limited home",
+    "vibo": "VIBO time-limited home",
 }
 SOURCE_PLURALS = {
     "ledige": "vacant homes",
     "time_limited": "time-limited homes",
     "new_builds": "new-build projects",
+    "kab": "KAB time-limited homes",
+    "vibo": "VIBO time-limited homes",
 }
+KAB_PAGE = "https://www.kab-bolig.dk/ledige-boliger"
+VIBO_PAGE = "https://vibo.dk/boligsoegende/ledige-boliger/"
+LIST_LABELS = {"time_limited": "All time-limited homes", "kab": "All KAB listings", "vibo": "All VIBO listings"}
+BATCH_FOOTERS = {
+    "time_limited": f"First come, first served. Apply: {TIME_LIMITED_FORM}\nListings: {BASE}{TIME_LIMITED_PATH}",
+    "kab": f"Apply free by email (address on each line). Listings: {KAB_PAGE}",
+    "vibo": f"First come, first served. Apply free by email; mark it with the Bolignummer. Listings: {VIBO_PAGE}",
+}
+LEDIGE_NOTE = ("Apply on the listing page. Not verified: DAB-Lejerbo may require a paid "
+               "waiting-list membership for these homes.")
 MESSAGE_LIMIT = 3500  # Telegram allows 4096 characters
 
 
@@ -226,9 +240,11 @@ def parse_ledige(t: dict) -> dict:
         "sqm": t.get("sqm"),
         "kind": kind,
         "available": t.get("rentalNote") or "",
+        "move_in": move_in_date(t.get("rentalNote") or ""),
         "estate": t.get("departmentName") or "",
         "details": "",
         "link": f"{LEDIGE_PAGE}?ten={key}",
+        "apply_note": LEDIGE_NOTE,
     }
 
 
@@ -255,18 +271,63 @@ _DATE_NUM = re.compile(r"(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4}|\d{2})(?!\d)")
 _DATE_NAME = re.compile(r"(\d{1,2})\.?\s*(" + "|".join(_MONTHS) + r")[a-zæøå]*\.?\s*(\d{4}|\d{2})(?!\d)", re.I)
 
 
+_NOW_WORDS = re.compile(r"hurtigst muligt|snarest|straks|omgående|\bnu\b", re.I)
+
+
+def _dates(text: str) -> list[tuple[int, dt.date | None]]:
+    """Every full date written in the text, as (position, date), in reading order."""
+    found = [(m.start(), m.group(1), m.group(2), m.group(3)) for m in _DATE_NUM.finditer(text or "")]
+    found += [(m.start(), m.group(1), str(_MONTHS.index(m.group(2).lower()) + 1), m.group(3))
+              for m in _DATE_NAME.finditer(text or "")]
+    out = []
+    for pos, day, month, year in sorted(found):
+        try:
+            out.append((pos, dt.date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))))
+        except ValueError:
+            out.append((pos, None))
+    return out
+
+
 def end_date(period: str) -> dt.date | None:
     """Last date written in a rental period such as '1. okt. 26 - 15. juni 27' or 'nu - 31.08.2027'."""
-    found = [(m.start(), m.group(1), m.group(2), m.group(3)) for m in _DATE_NUM.finditer(period)]
-    found += [(m.start(), m.group(1), str(_MONTHS.index(m.group(2).lower()) + 1), m.group(3))
-              for m in _DATE_NAME.finditer(period)]
-    if not found:
-        return None
-    _, day, month, year = max(found)
-    try:
-        return dt.date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
-    except ValueError:
-        return None
+    found = _dates(period)
+    return found[-1][1] if found else None
+
+
+def move_in_date(text: str):
+    """When you can move in: a date, "now" ('hurtigst muligt', 'nu', 'straks' ...), or None if not stated.
+    Takes whichever comes first in the text, so 'nu - 31.08.2027' is "now"."""
+    first = _dates(text)[:1]
+    now = _NOW_WORDS.search(text or "")
+    if now and (not first or now.start() < first[0][0]):
+        return "now"
+    return first[0][1] if first else None
+
+
+def urgent(home: dict, cfg: dict) -> bool:
+    """Deadline mode: you can move in before cfg['move_in_deadline'] (as soon as possible or no date stated counts)."""
+    deadline = cfg.get("move_in_deadline")
+    if not deadline:
+        return False
+    when = home.get("move_in")
+    return when is None or when == "now" or when < dt.date.fromisoformat(deadline)
+
+
+def move_in_text(home: dict) -> str:
+    when = home.get("move_in")
+    if when == "now":
+        return "as soon as possible"
+    if when is None:
+        return "not stated, ask"
+    return f"{when.day}.{when.month}.{when.year}"
+
+
+_STUDENT_ONLY = re.compile(r"studiedokumentation|studiebolig|ungdomsbolig|kun for studerende"
+                           r"|skal være studerende|skal være under uddannelse", re.I)
+
+
+def is_student_only(text: str) -> bool:
+    return bool(_STUDENT_ONLY.search(text or ""))
 
 
 def danish_number(text: str) -> float | None:
@@ -356,7 +417,12 @@ def parse_time_limited(content: str) -> list[dict]:
                 "rooms": None, "sqm": None, "kind": "", "available": "",
                 "period": period.strip(" ."),
                 "ends": end_date(period),
+                "move_in": move_in_date(period) if len(_dates(period)) != 1 or _NOW_WORDS.search(period) else None,
                 "flexible": bool(re.search(r"fleksib", text, re.I)),
+                "student_only": is_student_only(text),
+                "first_come": True,
+                "allocation": "First come, first served.",
+                "apply": TIME_LIMITED_FORM,
                 "estate": estate,
                 "details": text,
                 "link": BASE + TIME_LIMITED_PATH,
@@ -393,6 +459,12 @@ def new_build_title(url: str) -> str:
 FETCHERS = {"ledige": fetch_ledige, "time_limited": fetch_time_limited, "new_builds": fetch_new_builds}
 
 
+def all_fetchers() -> dict:
+    """DAB-Lejerbo sources plus the other housing organisations (extra_sources.py)."""
+    import extra_sources  # imported here: extra_sources imports this module
+    return {**FETCHERS, **extra_sources.FETCHERS}
+
+
 # ---------------------------------------------------------------- filter / format
 
 def match(home: dict, cfg: dict, zones: Zones) -> dict | None:
@@ -403,16 +475,28 @@ def match(home: dict, cfg: dict, zones: Zones) -> dict | None:
     rent = home.get("rent")
     if rent is not None and rent > cfg["max_rent"]:
         return None
-    if ends_too_soon(home, cfg):
+    if not eligible(home, cfg):
         return None
     return zone
 
 
+def eligible(home: dict, cfg: dict) -> bool:
+    """Rules other than area and rent: the tenancy lasts long enough, you can apply for free,
+    and it is not student-only (when skip_student_only is on)."""
+    if ends_too_soon(home, cfg):
+        return False
+    if home.get("free_to_apply") is False:
+        return False
+    if cfg.get("skip_student_only", True) and home.get("student_only"):
+        return False
+    return True
+
+
 def ends_too_soon(home: dict, cfg: dict) -> bool:
-    """Time-limited homes only: the tenancy ends before cfg['time_limited_min_end'].
+    """Time-limited homes (any source): the tenancy ends before cfg['time_limited_min_end'].
     A home whose end date could not be read is kept."""
     limit, ends = cfg.get("time_limited_min_end"), home.get("ends")
-    if home.get("source") != "time_limited" or not limit or ends is None:
+    if not limit or ends is None:
         return False
     return ends < dt.date.fromisoformat(limit)
 
@@ -420,9 +504,14 @@ def ends_too_soon(home: dict, cfg: dict) -> bool:
 def near_miss(home: dict, cfg: dict, zones: Zones) -> bool:
     """In the area, but a little over the rent cap. Reported in the daily summary only."""
     rent, top = home.get("rent"), cfg.get("near_miss_rent", 0)
-    if rent is None or not cfg["max_rent"] < rent <= top or ends_too_soon(home, cfg):
+    if rent is None or not cfg["max_rent"] < rent <= top or not eligible(home, cfg):
         return False
     return zones.lookup(home.get("postcode"), home.get("source")) is not None
+
+
+def rank(home: dict, cfg: dict) -> tuple:
+    """Sort order for lists: can move in before the deadline first, then cheapest."""
+    return (not urgent(home, cfg), home.get("rent") is None, home.get("rent") or 0)
 
 
 def map_link(home: dict) -> str:
@@ -438,12 +527,18 @@ def kr(value) -> str:
     return f"{value:,.0f}".replace(",", ".") + " kr"
 
 
+def deadline_banner(cfg: dict) -> str:
+    d = dt.date.fromisoformat(cfg["move_in_deadline"])
+    return f"🚨 <b>CAN MOVE IN BEFORE {d.day} {d:%b}</b>".replace(f"{d:%b}", f"{d:%b}".upper())
+
+
 def format_home(home: dict, zone: dict, cfg: dict) -> str:
     e = html.escape
-    first_come = home["source"] == "time_limited"
+    first_come = home.get("first_come", home["source"] == "time_limited")
     icon = "⚡" if first_come else "🏠"
-    lines = [f"{icon} <b>{e(SOURCE_LABELS[home['source']])}</b>",
-             f"<b>{e(home['title'])}</b>, {e(str(home['postcode']))} {e(home['city'])}"]
+    lines = [deadline_banner(cfg)] if urgent(home, cfg) else []
+    lines += [f"{icon} <b>{e(SOURCE_LABELS[home['source']])}</b>",
+              f"<b>{e(home['title'])}</b>, {e(str(home['postcode']))} {e(home['city'])}"]
     zline = "Area: " + tier_label(zone)
     if zone.get("border"):
         zline += " — postcode crosses a zone border, check the address"
@@ -456,6 +551,8 @@ def format_home(home: dict, zone: dict, cfg: dict) -> str:
         lines.append(f"Rent: {kr(rent)}/month{note}")
     if home.get("deposit") is not None:
         lines.append(f"Deposit: {kr(home['deposit'])}")
+    if cfg.get("move_in_deadline") or home.get("move_in") is not None:
+        lines.append(e("Move-in: " + move_in_text(home)))
     if not first_come:
         facts = []
         if home.get("rooms"):
@@ -472,6 +569,8 @@ def format_home(home: dict, zone: dict, cfg: dict) -> str:
             lines.append(e(f"Estate: {home['estate']}"))
         lines.append(anchor(map_link(home), "Map"))
         lines.append("Listing: " + home["link"])
+        if home.get("apply_note"):
+            lines.append(e(home["apply_note"]))
         return "\n".join(lines)
 
     if home.get("period"):
@@ -482,16 +581,28 @@ def format_home(home: dict, zone: dict, cfg: dict) -> str:
         lines.append(e(f"Estate: {home['estate']}"))
     if home.get("flexible"):
         lines.append("Let by flexible rules (job, study or similar criteria apply)")
-    lines.append("<i>" + e(home["details"]) + "</i>")
-    lines.append("<b>First come, first served.</b> Apply now:")
-    lines.append(TIME_LIMITED_FORM)
+    if home.get("requirements"):
+        lines.append("⚠️ " + e(home["requirements"]))
+    lines.append("<i>" + e(home["details"][:1200]) + "</i>")
+    lines.append(f"<b>{e(home.get('allocation') or 'Apply directly.')}</b> Apply now (free):")
+    apply = home.get("apply") or ""
+    if apply.startswith("mailto:"):
+        # Telegram turns a bare address into a tap-to-mail link; a mailto anchor could be rejected.
+        lines.append("✉️ " + e(apply[len("mailto:"):]))
+        if home.get("apply_subject"):
+            lines.append(e(f"Subject: {home['apply_subject']}"))
+    elif apply:
+        lines.append(apply)
+    if home.get("apply_note"):
+        lines.append(e(home["apply_note"]))
     if home.get("estate_link"):
         lines.append("Estate page and photos: " + home["estate_link"])
-    lines.append(anchor(map_link(home), "Map") + " · " + anchor(home["link"], "All time-limited homes"))
+    lines.append(anchor(map_link(home), "Map") + " · " + anchor(home["link"], LIST_LABELS.get(
+        home["source"], "All listings")))
     return "\n".join(lines)
 
 
-def short_line(home: dict) -> str:
+def short_line(home: dict, cfg: dict | None = None) -> str:
     """One list line. The address opens the home's own page where there is one."""
     rent = kr(home["rent"]) if home.get("rent") is not None else "rent ?"
     address = f"{home['title']}, {home['postcode']} {home['city']}"
@@ -501,7 +612,11 @@ def short_line(home: dict) -> str:
         bits.append(f"{home['rooms']} rooms")
     if home.get("period"):
         bits.append(home["period"])
-    line = "• " + (anchor(page, address) if page else html.escape(address))
+    if home.get("move_in") is not None:
+        bits.append("move in " + move_in_text(home))
+    if (home.get("apply") or "").startswith("mailto:"):
+        bits.append("✉️ " + home["apply"][len("mailto:"):])
+    line = ("• 🚨 " if cfg and urgent(home, cfg) else "• ") + (anchor(page, address) if page else html.escape(address))
     return line + html.escape(" — " + " — ".join(bits))
 
 
@@ -519,13 +634,16 @@ def chunk_lines(header: str, entries: list[tuple[str, str]], footer: str = "") -
     return out
 
 
-def format_batch(source: str, new: list[tuple[dict, dict]]) -> list[tuple[str, list[str]]]:
+def format_batch(source: str, new: list[tuple[dict, dict]], cfg: dict | None = None) -> list[tuple[str, list[str]]]:
     """Many new homes at once (first run, or a wider area) are sent as lists, not one by one."""
-    new = sorted(new, key=lambda hz: (hz[0].get("rent") is None, hz[0].get("rent") or 0))
+    cfg = cfg or {}
+    new = sorted(new, key=lambda hz: rank(hz[0], cfg))
+    n_urgent = sum(urgent(h, cfg) for h, _ in new)
     header = f"🏠 <b>{len(new)} new {SOURCE_PLURALS[source]} in your area and budget</b>"
-    footer = (f"\nFirst come, first served. Apply: {TIME_LIMITED_FORM}\nListings: {BASE}{TIME_LIMITED_PATH}"
-              if source == "time_limited" else f"\n{LEDIGE_PAGE}")
-    return chunk_lines(header, [(h["key"], short_line(h)) for h, _ in new], footer)
+    if n_urgent:
+        header += f"\n🚨 {n_urgent} can be moved into before the deadline (listed first)"
+    footer = "\n" + BATCH_FOOTERS.get(source, LEDIGE_PAGE)
+    return chunk_lines(header, [(h["key"], short_line(h, cfg)) for h, _ in new], footer)
 
 
 def format_summary(cfg: dict, zones: Zones, now: dt.datetime, report: dict) -> str:
@@ -533,7 +651,7 @@ def format_summary(cfg: dict, zones: Zones, now: dt.datetime, report: dict) -> s
              "The monitor is running. You only get other messages when a new home matches.",
              f"Watching {html.escape(zones.describe())}, rent up to {kr(cfg['max_rent'])}.", ""]
     for source, info in report.items():
-        label = SOURCE_PLURALS[source].capitalize()
+        label = SOURCE_PLURALS[source][:1].upper() + SOURCE_PLURALS[source][1:]
         if info.get("error"):
             lines.append(f"• {label}: check FAILED")
         elif source == "new_builds":
@@ -545,11 +663,11 @@ def format_summary(cfg: dict, zones: Zones, now: dt.datetime, report: dict) -> s
         homes = [h for info in report.values() for h in info.get(field, [])]
         if not homes:
             continue
-        homes.sort(key=lambda h: (h.get("rent") is None, h.get("rent") or 0))
+        homes.sort(key=lambda h: rank(h, cfg))
         lines += ["", f"<b>{title}</b>"]
         shown = 0
         for home in homes[:cap]:  # whole lines only: a cut-off link would make Telegram reject the message
-            line = short_line(home)
+            line = short_line(home, cfg)
             if sum(len(x) + 1 for x in lines) + len(line) > MESSAGE_LIMIT:
                 break
             lines.append(line)
@@ -601,7 +719,7 @@ def run(cfg: dict, zones: Zones, state: dict, *, dry_run: bool, send=telegram_se
     fast=True checks only cfg["fast_sources"], and only for news: it does not count
     failures and sends no summaries. The full check does those.
     """
-    fetchers = fetchers or FETCHERS
+    fetchers = fetchers or all_fetchers()
     now = now or copenhagen_now()
     today = now.date().isoformat()
     first_run = not state["initialized"]
@@ -676,8 +794,9 @@ def run(cfg: dict, zones: Zones, state: dict, *, dry_run: bool, send=telegram_se
                 else:
                     new.append((home, zone))
             if len(new) > cfg.get("batch_over", 5):
-                messages = format_batch(source, new)
+                messages = format_batch(source, new, cfg)
             else:
+                new.sort(key=lambda hz: rank(hz[0], cfg))
                 messages = [(format_home(h, z, cfg), [h["key"]]) for h, z in new]
             for text, keys in messages:
                 if deliver(text):
@@ -757,4 +876,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("monitor", sys.modules["__main__"])  # so extra_sources shares this module
     sys.exit(main())
