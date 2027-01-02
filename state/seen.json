@@ -8,7 +8,7 @@
  },
  "daily": "2027-01-02",
  "failures": {
-  "kab": 1,
+  "kab": 2,
   "ledige": 0,
   "new_builds": 0,
   "time_limited": 0,
