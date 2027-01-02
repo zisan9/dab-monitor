@@ -6,9 +6,9 @@
   "time_limited": false,
   "vibo": false
  },
- "daily": "2027-01-01",
+ "daily": "2027-01-02",
  "failures": {
-  "kab": 0,
+  "kab": 1,
   "ledige": 0,
   "new_builds": 0,
   "time_limited": 0,
